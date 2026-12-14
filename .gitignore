@@ -1,0 +1,11 @@
+
+# Microcensus data
+data/
+*.dta
+
+# R temporary files
+.Rhistory
+.RData
+
+# Mac system files
+.DS_Store

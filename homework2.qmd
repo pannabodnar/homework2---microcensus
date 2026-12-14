@@ -1,0 +1,778 @@
+---
+title: "Homework 2: Microcensus"
+author: "Anita Mor, Giulia Dago, Panna Bodnár"
+format: html
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+# Setup {.unnumbered}
+
+```{r}
+
+# Load packages
+library(haven)
+library(tidyverse)
+
+# Read the 2024 Microcensus file
+mc <- read_dta("data/10852_da10_de_v2_0.dta")
+```
+
+# Question 1
+
+## 1(a) Unweighted Counts and Weighted Sums
+
+We calculate the unweighted number of observations and the weighted sums
+for each quarter and for the full year. We do this first for individuals
+and then for households.
+
+### Individuals
+
+Each row in the individual-level dataset represents one person
+observation.
+
+```{r}
+
+count_table <- function(data) {
+  
+  quarterly <- data |>
+    group_by(quarter = as.character(aquartal)) |>
+    summarise(
+      n_unweighted = n(),
+      weighted_gew1 = sum(gew1, na.rm = TRUE),
+      weighted_gewjahr = sum(gewjahr, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+  annual <- data |>
+    summarise(
+      quarter = "Year",
+      n_unweighted = n(),
+      weighted_gew1 = sum(gew1, na.rm = TRUE),
+      weighted_gewjahr = sum(gewjahr, na.rm = TRUE)
+    )
+  
+  bind_rows(quarterly, annual)
+}
+
+# Calculate counts and weighted sums for individuals
+count_table(mc)
+```
+
+### Households
+
+To obtain household-level observations, we keep only the household
+reference person (`xhrp == 1`). This gives us one observation per
+household and quarter.
+
+```{r}
+
+households <- mc |>
+  filter(xhrp == 1)
+
+# Calculate counts and weighted sums for households
+count_table(households)
+```
+
+### Interpretation
+
+Since the dataset does not provide a separate household weight, we use
+the reference person's survey weight for the household-level estimates.
+
+**Unweighted numbers** represent the number of observations in the
+sample. There are approximately 43,800 individual observations and
+20,600 household observations per quarter. Across all four quarters, the
+totals are 175,355 individual observations and 82,614 household
+observations.
+
+However, these yearly totals do not represent the number of distinct
+individuals or households. Since the Microcensus uses a rotating panel
+design, the same individuals and households can appear in multiple
+quarters. The yearly unweighted figures therefore count observations
+rather than unique units.
+
+**Weighted numbers** scale the sample up to represent the population. In
+each quarter, the sum of `gew1` is approximately 9.0 million persons and
+4.15 million households, which is broadly in line with the Austrian
+population living in private households.
+
+### Difference Between `gew1` and `gewjahr`
+
+`gew1` is the quarterly weight. It scales each quarter's sample up to
+represent the population of that quarter.
+
+`gewjahr` is defined as `gew1 / 4`. It is intended for analyses that
+pool all four quarterly datasets.
+
+If we pool the four quarters and sum `gew1`, the population is counted
+four times (approximately 36.1 million persons and 16.6 million
+households). In contrast, summing `gewjahr` gives an annual average
+population estimate of approximately 9.03 million persons and 4.16
+million households.
+
+Therefore:
+
+- We can use `gew1` when analysing **a single quarter**.
+- We can use `gewjahr` when pooling **all four quarters** into one
+  annual dataset, so that the population is not counted four times.
+
+## 1(b) Gender Distribution
+
+We compare the gender distribution of all individuals with the gender
+distribution of household heads (household reference persons).
+
+```{r}
+
+# Combine all individuals and household reference persons
+gender_data <- bind_rows(
+  mc |>
+    mutate(group = "All individuals"),
+  
+  mc |>
+    filter(xhrp == 1) |>
+    mutate(group = "Household heads")
+)
+
+# Calculate weighted gender distributions
+gender_distribution <- gender_data |>
+  filter(!is.na(bsex)) |>
+  mutate(
+    gender = case_when(
+      bsex == 1 ~ "Male",
+      bsex == 2 ~ "Female",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  filter(!is.na(gender)) |>
+  group_by(group, gender) |>
+  summarise(
+    weighted_n = sum(gewjahr, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  group_by(group) |>
+  mutate(
+    share = weighted_n / sum(weighted_n) * 100
+  ) |>
+  ungroup()
+
+gender_distribution
+```
+
+### Interpretation: Why Is This Relevant?
+
+The results show a clear difference between the gender distribution of
+the overall population and that of household heads. While women account
+for 50.7% and men for 49.3% of all individuals, the distribution among
+household heads is considerably different: only 40.1% are women,
+compared to 59.9% men. This suggests that men are disproportionately
+represented among household heads, despite women making up a slightly
+larger share of the overall population.
+
+This is relevant because the household reference person is selected
+partly based on their economic influence within the household, taking
+into account factors such as employment, labour market position, age and
+education. Therefore, the gender distribution of household heads may
+reflect differences in economic roles and positions within households.
+
+It could be also very important when conducting household-level
+analyses, as the characteristics of household heads do not necessarily
+represent the characteristics of the overall population. Ignoring this
+difference could lead to a misleading interpretation of gender-related
+economic patterns.
+
+## 1(c) Average Hours Worked by Gender
+
+We compare the average number of normally worked hours per week (`dstd`)
+at the individual and household levels, separately for men and women.
+
+```{r}
+
+# Combine individuals and household reference persons
+hours_data <- bind_rows(
+  mc |>
+    mutate(level = "Individual level"),
+
+  mc |>
+    filter(xhrp == 1) |>
+    mutate(level = "Household level")
+)
+
+# Calculate weighted average hours worked by gender
+hours_by_gender <- hours_data |>
+  filter(!is.na(dstd), !is.na(bsex), !is.na(gewjahr)) |>
+  mutate(
+    gender = case_when(
+      bsex == 1 ~ "Male",
+      bsex == 2 ~ "Female",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  filter(!is.na(gender)) |>
+  group_by(level, gender) |>
+  summarise(
+    average_hours = weighted.mean(dstd, gewjahr),
+    n_unweighted = n(),
+    .groups = "drop"
+  )
+
+hours_by_gender
+```
+
+### Interpretation
+
+The results show that men work more hours per week on average than
+women, both at the individual and household levels. At the individual
+level, men work an average of 19.3 hours per week, compared to 13.0
+hours for women. This represents a difference of 6.3 hours per week.
+Male household heads work an average of 25.7 hours per week, while
+female household heads work 16.8 hours. The difference is therefore 8.9
+hours per week.
+
+The average number of hours worked is higher among household heads than
+among individuals overall, for both men and women. This suggests that
+household reference persons tend to work more hours than the overall
+population of their gender.
+
+The gender gap in working hours is larger among household heads than at
+the individual level. This may reflect differences in the economic and
+labour market positions of male and female household reference persons.
+
+The findings can also be considered in light of the results from part
+(b), where we observed that men are overrepresented among household
+heads. Since male household heads also work more hours on average than
+female household heads, the gender composition of household heads may
+partly contribute to the higher average working hours observed at the
+household level. However, these descriptive results do not establish a
+causal relationship between gender, working hours and the selection of
+household heads.
+
+# Question 2
+
+## 2(a) Repeated Observations of Individuals and Households
+
+### weighted share of individuals that we observe at least twice
+
+```{r}
+
+# Count the number of quarters in which each person appears
+person_panel <- mc |>
+  group_by(asbper) |>
+  summarise(
+    n_quarters = n_distinct(aquartal),
+    .groups = "drop"
+  ) |>
+  mutate(
+    observed_twice = n_quarters >= 2
+  )
+
+# Keep one observation per person to obtain their annual weight
+person_weights <- mc |>
+  arrange(aquartal) |>
+  distinct(asbper, .keep_all = TRUE) |>
+  select(asbper, gewjahr)
+
+# Calculate the weighted share
+individual_panel_share <- person_panel |>
+  left_join(person_weights, by = "asbper") |>
+  summarise(
+    total_weight = sum(gewjahr, na.rm = TRUE),
+    repeated_weight = sum(gewjahr[observed_twice], na.rm = TRUE),
+    weighted_share = repeated_weight / total_weight * 100
+  )
+
+individual_panel_share
+```
+
+### share of households with at least one person that is observed at least twice
+
+```{r}
+
+# Identify households with at least one person observed twice
+household_panel <- mc |>
+  left_join(
+    person_panel |> select(asbper, observed_twice),
+    by = "asbper"
+  ) |>
+  group_by(asbhh) |>
+  summarise(
+    has_repeated_person = any(observed_twice),
+    .groups = "drop"
+  )
+
+# Keep one household reference person per household
+household_weights <- mc |>
+  filter(xhrp == 1) |>
+  arrange(aquartal) |>
+  distinct(asbhh, .keep_all = TRUE) |>
+  select(asbhh, gewjahr)
+
+# Calculate the weighted share
+household_panel_share <- household_panel |>
+  left_join(household_weights, by = "asbhh") |>
+  summarise(
+    total_weight = sum(gewjahr, na.rm = TRUE),
+    repeated_weight = sum(gewjahr[has_repeated_person], na.rm = TRUE),
+    share = repeated_weight / total_weight * 100
+  )
+
+household_panel_share
+```
+
+Around 71.8% of individuals are observed in at least two quarters of
+2024, which means that about 28% appear only once during the year.
+Similarly, 72.9% of households include at least one person who is
+observed at least twice.
+
+## 2(b)/i Changes in employment status between Q1 and Q2
+
+We used balt instead of xbalt5 because xbalt5 groups individuals aged
+15–19 together, meaning we could not isolate 19-year-olds from those
+aged 15–18. Using balt, which records exact age in years, allowed us to
+select individuals aged 19–64 precisely.
+
+```{r}
+
+# Select individuals observed in both Q1 and Q2
+q1_data <- mc |>
+  filter(aquartal == 1, balt >= 19, balt <= 64) |>
+  select(
+    asbper,
+    age_q1 = balt,
+    status_q1 = xlfi,
+    weight_q1 = gew1,
+    marital_status = bfst,
+    education = xkartab
+  )
+
+q2_data <- mc |>
+  filter(aquartal == 2) |>
+  select(
+    asbper,
+    status_q2 = xlfi
+  )
+
+# Match individuals across Q1 and Q2
+q1_q2 <- q1_data |>
+  inner_join(q2_data, by = "asbper") |>
+  filter(
+    !is.na(status_q1),
+    !is.na(status_q2),
+    status_q1 %in% 1:3,
+    status_q2 %in% 1:3
+  )
+
+# Employment status transitions
+q1_q2 <- q1_q2 |>
+  mutate(
+    transition = case_when(
+      status_q1 == 1 & status_q2 == 1 ~ "Employed -> Employed",
+      status_q1 == 1 & status_q2 == 2 ~ "Employed -> Unemployed",
+      status_q1 == 1 & status_q2 == 3 ~ "Employed -> Inactive",
+      status_q1 == 2 & status_q2 == 1 ~ "Unemployed -> Employed",
+      status_q1 == 2 & status_q2 == 2 ~ "Unemployed -> Unemployed",
+      status_q1 == 2 & status_q2 == 3 ~ "Unemployed -> Inactive",
+      status_q1 == 3 & status_q2 == 1 ~ "Inactive -> Employed",
+      status_q1 == 3 & status_q2 == 2 ~ "Inactive -> Unemployed",
+      status_q1 == 3 & status_q2 == 3 ~ "Inactive -> Inactive"
+    )
+  )
+
+# Keep only individuals who changed employment status
+q1_q2_switchers <- q1_q2 |>
+  filter(status_q1 != status_q2)
+
+# Number of individuals in each switching group
+transition_counts <- q1_q2_switchers |>
+  count(transition, name = "n_individuals")
+
+transition_counts
+
+# Weighted shares of switching groups among all Q1 individuals
+transition_shares <- q1_q2_switchers |>
+  group_by(transition) |>
+  summarise(
+    weighted_n = sum(weight_q1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(
+    weighted_share = weighted_n /
+      sum(q1_data$weight_q1, na.rm = TRUE) * 100
+  )
+
+transition_shares
+```
+
+In total, 1529 persons aged 19-64 who are observed in both Q1 and Q2
+change their employment status between the two quarters. Weighted, this
+corresponds to about 356,000 persons, or 6.4% of all persons aged 19-64
+in Q1. The shares are computed over all persons of this age group in Q1,
+so the large majority of persons remains in the same employment status.
+
+The largest switching groups are employed persons becoming inactive (401
+persons, 1.5% of Q1 persons), inactive persons becoming employed (350,
+1.4%) and unemployed persons becoming employed (310, 1.4%). Most
+movements are therefore between employment and inactivity, or from
+unemployment into employment, while the smallest groups are unemployed
+persons becoming inactive (0.6%) and employed persons becoming
+unemployed (0.7%).
+
+Flows into employment (from inactivity and unemployment) amount to about
+156,600 persons, whereas flows out of employment amount to about
+121,800, a net inflow of roughly 35,000 persons. This may partly reflect
+seasonal patterns between the first and second quarter. The number of
+persons moving from unemployment to employment (about 78,000) is almost
+twice the number moving from employment to unemployment (about 40,000).
+Since the unemployed are a much smaller group than the employed, this
+implies that a substantial part of the unemployed in Q1 had found a job
+by Q2, while only a small fraction of the employed lost theirs.
+
+## 2(b)/ii Selected switching group: Unemployed -\> Employed
+
+We focus on persons moving from unemployment to employment (310 persons,
+about 78,000 weighted) and compare them with all other persons aged
+19-64 observed in both quarters ("Other transitions"), which are mostly
+persons who did not change their status. We decided to look at marital
+status and highest completed education.
+
+```{r}
+
+# Identify the selected switching group
+q1_q2 <- q1_q2 |>
+  mutate(
+    switching_group = if_else(
+      transition == "Unemployed -> Employed",
+      "Unemployed -> Employed",
+      "Other transitions"
+    )
+  )
+
+# Comparison by marital status
+marital_comparison <- q1_q2 |>
+  filter(!is.na(marital_status), marital_status %in% 1:4) |>
+  group_by(switching_group, marital_status) |>
+  summarise(
+    weighted_n = sum(weight_q1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  group_by(switching_group) |>
+  mutate(
+    weighted_share = weighted_n / sum(weighted_n) * 100
+  ) |>
+  ungroup()
+
+marital_comparison
+```
+
+Marital status: We discover that persons who find a job are more often
+single and less often married than the comparison group: 52.5% are
+single compared to 40.9%, while 41.4% are married compared to 49.8%.
+Divorced persons are also slightly under-represented (5.3% vs 8.0%), and
+widowed persons are very few in both groups. A possible explanation is
+age, as single persons are on average younger, and younger persons may
+move into jobs more easily.
+
+```{r}
+
+# Comparison by highest completed education
+education_comparison <- q1_q2 |>
+  filter(!is.na(education), education %in% 1:8) |>
+  group_by(switching_group, education) |>
+  summarise(
+    weighted_n = sum(weight_q1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  group_by(switching_group) |>
+  mutate(
+    weighted_share = weighted_n / sum(weighted_n) * 100
+  ) |>
+  ungroup()
+
+education_comparison
+```
+
+Education: We can see that the group moving from unemployment to
+employment has a lower level of education than the comparison group.
+About 58% have at most compulsory schooling or an apprenticeship,
+compared to 46% in the other group, while only 15.6% have the highest
+level of education, compared to 20.6%. Intermediate levels are slightly
+under-represented.
+
+# Question 3
+
+## 3(a) Weighted share of housing tenure by urbanisation degree and Bundesland
+
+```{r}
+# Restrict the dataset to household-level observations
+household_data <- mc |>
+  filter(
+    xhrp == 1,
+    wrechtk %in% 1:3,
+    xurb %in% 1:3,
+    xnuts2 > 0
+  ) |>
+  mutate(
+    tenure = haven::as_factor(wrechtk),
+    urbanisation = haven::as_factor(xurb),
+    bundesland = haven::as_factor(xnuts2)
+  )
+
+# Weighted share of housing tenure by urbanisation degree
+housing_urbanisation <- household_data |>
+  group_by(urbanisation, tenure) |>
+  summarise(
+    weighted_households = sum(gewjahr, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  group_by(urbanisation) |>
+  mutate(
+    weighted_share = weighted_households /
+      sum(weighted_households) * 100
+  ) |>
+  ungroup()
+
+housing_urbanisation
+```
+
+The results show a strong negative correlation between population
+density and homeownership. In particular, in densely populated areas
+(hohe Bevölkerungsdichte), almost 3 quarters of households rent (73.2%,
+about 1.05 million), while owners account for only 23.5% (about 337
+thousand).
+
+As the density lowers, so does the share of renters: in medium
+population density areas (mittlere Bevölkerungsdichte), we see the share
+of owners rising to 52.2% (about 670 thousand), while renting drops to
+40.3% (about 518 thousand).
+
+Finally, in sparsely populated areas (niedrige Bevölkerungsdichte),
+homeownership becomes strongly dominant at 68.4% (about 986 thousand),
+compared to just 18.8% renting (about 270 thousand). The share of
+rent-free households also increases as population density decreases,
+rising from 3.33% in densely populated areas to 7.50% in medium-density
+areas and 12.9% in sparsely populated areas.
+
+```{r}
+# Weighted share of housing tenure by Bundesland
+housing_bundesland <- household_data |>
+  group_by(bundesland, tenure) |>
+  summarise(
+    weighted_households = sum(gewjahr, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  group_by(bundesland) |>
+  mutate(
+    weighted_share = weighted_households /
+      sum(weighted_households) * 100
+  ) |>
+  ungroup()
+
+housing_bundesland
+```
+
+The first thing to notice is that among all Bundesländer, Wien figures
+as a clear outlier, being the only one where rentals clearly dominates:
+77.9% of households (about 758 thousand) rent, whereas only 19.6% (about
+191 thousand) are owners and 2.50% live rent-free or free of charge.
+This reflects the urban structure and historically rental-oriented
+housing market of the city, which is also known for offering
+particularly affordable rents, as well as being in line with the
+population density results.
+
+Salzburg has the second-highest rental share after Wien, at 40.3%, even
+though home ownership is still higher at 49.1% and 10.6% rent-free or
+free of charge.
+
+All the other Bundesländer show similar shares, with home ownership
+always in the first position, going from 67.4% in Burgenland to 52.3% in
+Oberösterreich, while renters move in a range between 20% to 40% and
+rent-free average at about 10%.
+
+## 3(b) Weighted distribution of housing costs
+
+```{r}
+
+# Restrict the sample to households renting as main tenants
+renters <- mc |>
+  filter(
+    xhrp == 1,
+    wrechtk == 1,
+    wrechtl == 3,
+    !is.na(wkges),
+    !is.na(wm2),
+    wkges >= 0,
+    wm2 > 0
+  ) |>
+  mutate(
+    cost_per_sqm = wkges / wm2
+  )
+
+# Summary statistics of housing costs
+renters |>
+  summarise(
+    mean_total_costs = weighted.mean(wkges, gewjahr, na.rm = TRUE),
+    mean_cost_per_sqm = weighted.mean(cost_per_sqm, gewjahr, na.rm = TRUE),
+    n_households = n()
+  )
+```
+
+```{r}
+
+# Weighted distribution of total housing costs
+ggplot(renters, aes(x = wkges, weight = gewjahr)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 40,
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of total housing costs",
+    x = "Total housing costs",
+    y = "Weighted density"
+  ) +
+  theme_minimal()
+```
+
+The weighted distribution of total housing costs is strongly
+right-skewed, and it peaks at around €500-€800 per month (with weighted
+density reaching just above 0.0015). This means that most main-tenant
+households pay roughly between €200 and €1,500, while only a minority,
+represented by the right tail, reach costs around €2,000, with sparse
+extreme values above €4,000, probably due to larger dwellings, pricier
+locations, or newer tenancies.
+
+```{r}
+
+# Weighted distribution of housing costs per square meter
+ggplot(renters, aes(x = cost_per_sqm, weight = gewjahr)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 40,
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of housing costs per square meter",
+    x = "Housing costs per square meter",
+    y = "Weighted density"
+  ) +
+  theme_minimal()
+```
+
+The distribution of costs per square-meter is also right-skewed, even
+though less than the previous distribution, with highest weighted
+density around €8–€11/m² (peak density around 0.12) and the majority of
+households being between roughly €5 and €16/m². A thinner right tail
+reaches toward €25–€30/m² (and occasional higher values), most likely
+representing differences between regulated housing and private market
+rents. By comparing the two graphs we can conclude that normalising
+costs by the floor area compresses the right tail, indicating that part
+of the highest housing costs were simply due to the size of the house.
+Despite this, the skewness in this graph shows that substantial
+differences in unit pricing still remain across segments.
+
+## 3(c) Weighted distribution of housing costs by household characteristics
+
+```{r}
+# Add household characteristics
+renters <- renters |>
+  mutate(
+    household_size = haven::as_factor(bhhgr),
+    number_of_children = haven::as_factor(xanzkind)
+  )
+
+# Total housing costs by household size
+ggplot(renters, aes(x = wkges, weight = gewjahr, colour = household_size)) +
+  geom_density(na.rm = TRUE) +
+  labs(
+    title = "Distribution of total housing costs by household size",
+    x = "Total housing costs",
+    y = "Weighted density",
+    colour = "Household size"
+  ) +
+  theme_minimal()
+
+# Total housing costs by number of children
+ggplot(renters, aes(x = wkges, weight = gewjahr, colour = number_of_children)) +
+  geom_density(na.rm = TRUE) +
+  labs(
+    title = "Distribution of total housing costs by number of children",
+    x = "Total housing costs",
+    y = "Weighted density",
+    colour = "Number of children under 18"
+  ) +
+  theme_minimal()
+
+# Housing costs per square meter by household size
+ggplot(renters, aes(x = cost_per_sqm, weight = gewjahr, colour = household_size)) +
+  geom_density(na.rm = TRUE) +
+  labs(
+    title = "Distribution of housing costs per square meter by household size",
+    x = "Housing costs per square meter",
+    y = "Weighted density",
+    colour = "Household size"
+  ) +
+  theme_minimal()
+
+# Housing costs per square meter by number of children
+ggplot(renters, aes(x = cost_per_sqm, weight = gewjahr, colour = number_of_children)) +
+  geom_density(na.rm = TRUE) +
+  labs(
+    title = "Distribution of housing costs per square meter by number of children",
+    x = "Housing costs per square meter",
+    y = "Weighted density",
+    colour = "Number of children under 18"
+  ) +
+  theme_minimal()
+```
+
+For household characteristics, we thought it would be interesting to use
+household size and number of children under 18.
+
+1.  Household Size: Larger households typically require more living
+    space, which intuitively increases total monthly housing costs,
+    while economies of scale or differences in housing type and location
+    can influence cost per square meter.
+
+Total housing costs: We can see that moving from smaller to larger sizes
+shifts the density curves to the right, since medium and larger
+household sizes generally peak at higher monthly costs, and additionally
+increases the dispersion of the cost, resulting in longer right tails.
+Very large household sizes (such as 8-10 persons) have sparser sample
+counts, producing noisier density curves with distinct local peaks.
+
+Unit-costs: Once normalized by floor area, the distributions across
+household sizes overlap much more closely around roughly €8-€13/m². This
+indicates that higher total housing costs in larger households are
+largely driven by needing larger house size rather than by drastically
+higher prices per square meter, though some large-household curves
+(e.g., size 8) show shifts/peaks around €12-€14/m² due to smaller sample
+sizes and composition effects. Overall, both shapes are in line with our
+previous results.
+
+2.  Number of children: Families with children face distinct space needs
+    and potential budget constraints compared with single-person or
+    childless households, making it relevant to see whether higher total
+    housing costs for larger families reflect larger houses or higher
+    unit costs per square meter.
+
+Total housing costs: Single-person/non-family households and households
+with 0 children show extremely concentrated low total housing costs
+(roughly €400-€800). As the number of children increases, the
+distribution shifts toward higher total costs (with secondary
+bumps/tails around €1,500-€2,000+), especially for larger families with
+5 kids or more, which is consistent with the idea that large families
+require larger homes. However, we can notice that the cost doesn’t seem
+to increase proportionally with the number of kids, and remains quite
+concentrated.
+
+Unit-costs: After accounting for the size of the house, most groups with
+0 to 4 children peak tightly around €8-€11/m². The distribution for
+families with more than 6 children is shifted to the right, to slightly
+higher unit cost (peaking closer to €13-€14/m²), though this could be
+due to the small sample size, so it is to be interpreted cautiously.
+Also in this case, after the normalisation, the distributions overlap
+more than before.
